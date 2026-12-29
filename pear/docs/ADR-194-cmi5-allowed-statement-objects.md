@@ -14,7 +14,9 @@ StatementRef permissions cover existing statements of this registration and
 valid members of the same atomic batch. Unknown/foreign IDs receive the same
 unavailable rejection; references cannot expand tenant/learner permission.
 Duplicate IDs within a batch reject atomically. UUID retries across requests
-remain unchanged. Shared ISO 8601 duration validation supports bounded years,
+remain unchanged. A single context Activity is accepted and stored/returned as a
+one-element array. mbox requires a `mailto:` email address, and an explicit null
+Agent/Group objectType is rejected. Shared ISO 8601 duration validation supports bounded years,
 months, weeks, days/time and fractional lowest components; P1Y is valid, while
 bare units, mixed week/date/time and non-lowest fractions are rejected.
 
