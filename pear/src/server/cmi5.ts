@@ -13,7 +13,7 @@ import {cmi5Invalid, cmi5IRI, cmi5RemoteURL, inspectCMI5Package, type CMI5AU, ty
 import {cmi5Document,documentRead,documentETag} from './cmi5-documents.ts';
 import {validateAttachments,saveCMI5Attachments,encodeCMI5Multipart,type AttachmentParts} from './cmi5-attachments.ts';
 import {xapiObject as object,xapiLanguageMap,xapiUUID,xapiResult,xapiDuration as duration,xapiQueryTime,statementFormat} from './cmi5-xapi.ts';
-import {xapiStatementObject,xapiContext} from './cmi5-objects.ts';
+import {xapiStatementObject,xapiContext,xapiAgent} from './cmi5-objects.ts';
 
 export const cmi5Category = 'https://w3id.org/xapi/cmi5/context/categories/cmi5';
 export const cmi5MoveCategory = 'https://w3id.org/xapi/cmi5/context/categories/moveon';
@@ -23,9 +23,11 @@ const uuid = xapiUUID;
 const hash = (v: string | Buffer) => createHash('sha256').update(v).digest('hex');
 function stable(v: any): string {return Array.isArray(v) ? '[' + v.map(stable).join(',') + ']' : v && typeof v === 'object' ? '{' + Object.keys(v).sort().map(k => JSON.stringify(k)+':'+stable(v[k])).join(',') + '}' : JSON.stringify(v);}
 function timestamp(v: any) {
-  if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(v) || !Number.isFinite(Date.parse(v)) || Date.parse(v)>Date.now()+300000 || Date.parse(v)<0) cmi5Invalid('valid UTC timestamp required');
-  const normalized = new Date(v).toISOString(); if (normalized.slice(0,19) !== v.slice(0,19)) cmi5Invalid('invalid calendar date'); return normalized;
+  if (typeof v !== 'string' || !/(?:Z|\+00(?::?00)?)$/.test(v)) cmi5Invalid('valid UTC timestamp required');
+  const normalized = xapiQueryTime(v)!; if (Date.parse(normalized)>Date.now()+300000 || Date.parse(normalized)<0) cmi5Invalid('valid UTC timestamp required'); return normalized;
 }
+// xAPI statement comparison ignores the version property.
+const fingerprint = ({version, ...statement}: any) => hash(stable(statement));
 
 export class CMI5Service {
   readonly store: SCORMEngineStore;
@@ -57,14 +59,14 @@ export class CMI5Service {
     return this.transaction(() => {
       this.store.live(p,author);
       if (a.confirmed !== true || typeof a.key !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(a.key) || !Number.isSafeInteger(a.revision) || a.revision < 0) cmi5Invalid('confirmed action, revision and operation key required');
-      const doc = author ? 'library:'+p.tenant : `learning:${p.tenant}:${p.id}`, fingerprint=hash(stable({action,...payload}));
+      const doc = author ? 'library:'+p.tenant : `learning:${p.tenant}:${p.id}`, operation=hash(stable({action,...payload}));
       const old=this.db.prepare('SELECT * FROM idempotency WHERE principal=? AND document_id=? AND key=?').get(p.id,doc,a.key) as any;
-      if (old) {if (old.payload!==fingerprint) reject('IDEMPOTENCY_CONFLICT','cmi5 operation changed'); return {...JSON.parse(old.result),recovered:true};}
+      if (old) {if (old.payload!==operation) reject('IDEMPOTENCY_CONFLICT','cmi5 operation changed'); return {...JSON.parse(old.result),recovered:true};}
       if ((this.db.prepare('SELECT revision FROM workspaces WHERE id=?').get(doc) as any)?.revision!==a.revision) reject('STALE_CONTEXT','cmi5 context changed');
       const result=fn(), {url,...receipt}=result;
       this.audit(p,action,payload,doc);
       // Launch URLs are capabilities. Receipts retain IDs for reconciliation, never tokens.
-      this.db.prepare('INSERT INTO idempotency VALUES(?,?,?,?,?)').run(p.id,doc,a.key,fingerprint,JSON.stringify(receipt));
+      this.db.prepare('INSERT INTO idempotency VALUES(?,?,?,?,?)').run(p.id,doc,a.key,operation,JSON.stringify(receipt));
       return result;
     });
   }
@@ -201,14 +203,14 @@ export class CMI5Service {
     if(!file)reject('NOT_FOUND','cmi5 resource unavailable'); return {bytes:Buffer.from(file.bytes),mime:scormResourceMime(path)};
   }
   private lms(s:any,verb:string,result?:object,node?:CMI5Node,extra:object={}) {
-    const context={...s.data.contextTemplate,registration:s.registration_id,extensions:{...s.data.contextTemplate.extensions,...extra},contextActivities:{grouping:[{id:node?.id??s.au.id}],category:[{id:cmi5Category}]}};
+    const context={...s.data.contextTemplate,registration:s.registration_id,extensions:{...s.data.contextTemplate.extensions,...extra},contextActivities:{grouping:[{id:node?.id??s.au.id}],category:[{id:cmi5Category},...(result&&('success' in result||'completion' in result)?[{id:cmi5MoveCategory}]:[])]}};
     const statement={id:randomUUID(),actor:JSON.parse(s.actor),verb:{id:['launched'].includes(verb)?exp+verb:adl+verb},object:{objectType:'Activity',id:node?.activityId??s.au.activityId,...(node?{definition:{type:'https://w3id.org/xapi/cmi5/activitytype/'+(node.auIds.length&&node.id===(JSON.parse(s.manifest) as CMI5Manifest).course.id?'course':'block')}}:{})},context,timestamp:new Date().toISOString(),...(result?{result}:{})};
     this.insert(s,statement,verb,true,'lms');
   }
   private insert(s:any,statement:any,verb:string,defined:boolean,source:'lms'|'au') {
     if(Number((this.db.prepare('SELECT COUNT(*) AS n FROM cmi5_statements WHERE registration_id=?').get(s.registration_id) as any).n)>=10000)cmi5Invalid('registration statement quota reached');
     const now=new Date().toISOString();
-    this.db.prepare('INSERT INTO cmi5_statements(id,session_id,registration_id,au_id,verb,defined,source,timestamp,stored,payload_hash,statement) VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(statement.id,s.id,s.registration_id,s.au_id,verb,defined?1:0,source,timestamp(statement.timestamp),now,hash(stable(statement)),JSON.stringify(statement));
+    this.db.prepare('INSERT INTO cmi5_statements(id,session_id,registration_id,au_id,verb,defined,source,timestamp,stored,payload_hash,statement) VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(statement.id,s.id,s.registration_id,s.au_id,verb,defined?1:0,source,timestamp(statement.timestamp),now,fingerprint(statement),JSON.stringify(statement));
   }
   private abandon(s:any) {
     if(!['launched','initialized'].includes(s.status))return;
@@ -217,7 +219,10 @@ export class CMI5Service {
     this.db.prepare("UPDATE cmi5_sessions SET status='abandoned' WHERE id=?").run(s.id);
   }
   private validate(s:any,input:any,references:Set<string>) {
-    object(input,['id','actor','verb','object','context','result','timestamp','attachments'],['id','actor','verb','object','context','timestamp']);
+    object(input,['id','actor','verb','object','context','result','timestamp','attachments','version','stored','authority'],['id','actor','verb','object','context','timestamp']);
+    // stored and authority belong to the LRS: validate, then overwrite them.
+    const {stored,authority,...own}=input;if(stored!==undefined)xapiQueryTime(stored);if(authority!==undefined)xapiAgent(authority);
+    if(own.version!==undefined&&(typeof own.version!=='string'||!/^1\.0\.\d+$/.test(own.version)))cmi5Invalid('statement version must be 1.0.x');
     validateAttachments(input.attachments);
     if(typeof input.id!=='string'||!uuid.test(input.id)||Buffer.byteLength(JSON.stringify(input))>16*1024)cmi5Invalid('UUID and ≤16 KiB statement required');
     if(stable(input.actor)!==stable(JSON.parse(s.actor)))reject('FORBIDDEN','Exact launch actor required');
@@ -229,7 +234,7 @@ export class CMI5Service {
     if(!c.contextActivities.grouping?.some((v:any)=>v.id===s.au.id))reject('FORBIDDEN','Publisher grouping required');
     const categories=c.contextActivities.category??[], defined=categories.some((v:any)=>v.id===cmi5Category), verb=input.verb.id.startsWith(exp)?input.verb.id.slice(exp.length):input.verb.id;
     if(input.verb.id===exp+'voided')reject('FORBIDDEN','AU credentials cannot void statements');
-    const result=xapiResult(input.result??{},defined);
+    const result=xapiResult(input.result===undefined?{}:input.result,defined);
     if((c.revision!==undefined||c.platform!==undefined)&&(input.object.objectType??'Activity')!=='Activity')cmi5Invalid('revision/platform require an Activity object');
     if(defined) {
       if(!['initialized','completed','passed','failed','terminated'].includes(verb)||input.verb.id!==exp+verb)cmi5Invalid('AU cannot issue LMS-only or unknown defined verbs');
@@ -244,7 +249,7 @@ export class CMI5Service {
       }
     } else if(categories.some((v:any)=>v.id===cmi5MoveCategory))cmi5Invalid('allowed statements cannot assert moveOn');
     const time=timestamp(input.timestamp); if(Date.parse(time)<Date.parse(s.created_at))cmi5Invalid('statement precedes launch');
-    return {statement:{...input,id:input.id.toLowerCase()},verb,defined,time};
+    return {statement:{...own,id:input.id.toLowerCase()},verb,defined,time};
   }
   write(header:string|undefined,body:any,parts?:AttachmentParts) {
     return this.transaction(()=>{
@@ -256,7 +261,7 @@ export class CMI5Service {
       const added=saveCMI5Attachments(this.db,s,values.flatMap(v=>v.statement.attachments??[]),parts);
       for(const v of values) {
         const old=this.db.prepare('SELECT * FROM cmi5_statements WHERE id=?').get(v.statement.id) as any;
-        if(old) {if(old.session_id!==s.id)reject('FORBIDDEN','Statement ID unavailable');if(old.payload_hash!==hash(stable(v.statement)))reject('IDEMPOTENCY_CONFLICT','Statement payload changed');continue;}
+        if(old) {if(old.session_id!==s.id)reject('FORBIDDEN','Statement ID unavailable');if(old.payload_hash!==fingerprint(v.statement))reject('IDEMPOTENCY_CONFLICT','Statement payload changed');continue;}
         if(Number((this.db.prepare('SELECT COUNT(*) AS n FROM cmi5_statements WHERE registration_id=?').get(s.registration_id) as any).n)>=10000)cmi5Invalid('registration statement quota reached');
         this.insert(s,v.statement,v.verb,v.defined,'au'); changed.push(v.statement.id);
       }
@@ -352,7 +357,7 @@ export class CMI5Service {
     for(const [hash,group] of metadata){const row=this.db.prepare('SELECT bytes FROM cmi5_attachments WHERE registration_id=? AND sha2=?').get(s.registration_id,hash) as any;if(row)parts.set(hash,{bytes:Buffer.from(row.bytes),...(group.every(a=>a.contentType===group[0].contentType)?{contentType:group[0].contentType}:{})});}
     return encodeCMI5Multipart(result,parts);
   }
-  private stored(row:any) {return {...JSON.parse(row.statement),stored:row.stored,version:'1.0.3',authority:{objectType:'Agent',account:{homePage:this.pearOrigin,name:row.source==='lms'?'pear-cmi5-lms':row.session_id}}};}
+  private stored(row:any) {return {version:'1.0.0',...JSON.parse(row.statement),stored:row.stored,authority:{objectType:'Agent',account:{homePage:this.pearOrigin,name:row.source==='lms'?'pear-cmi5-lms':row.session_id}}};}
   private agentQuery(s:any,value:any) {
     let agent:any;try{agent=parseUniqueJSON(value);}catch{cmi5Invalid('valid Agent query required');}
     object(agent,['objectType','name','account'],['account']);
@@ -413,7 +418,7 @@ export class CMI5Service {
       // A dedicated expired LMS session satisfies Quartz 9.3.7 without minting
       // a fetch/Basic capability or pretending that the learner launched an AU.
       this.db.prepare("INSERT INTO cmi5_sessions(id,registration_id,au_id,auth_version,browser_session,fetch_hash,launch_data,status,created_at,expires,terminated_at) VALUES(?,?,?,?,?,?,?,'terminated',?,0,?)").run(id,r.id,a.auId,learner.auth_version,'','waived:'+id,JSON.stringify(data),now,Date.now());
-      const s=this.session(id,false);this.lms(s,'waived',{extensions:{'https://w3id.org/xapi/cmi5/result/extensions/reason':a.reason}});this.satisfaction(s);this.bindings?.project(learner,s,this.outcomes(r.id,JSON.parse(s.manifest)));
+      const s=this.session(id,false);this.lms(s,'waived',{success:true,completion:true,extensions:{'https://w3id.org/xapi/cmi5/result/extensions/reason':a.reason}});this.satisfaction(s);this.bindings?.project(learner,s,this.outcomes(r.id,JSON.parse(s.manifest)));
       this.db.prepare('UPDATE workspaces SET revision=revision+1 WHERE id=?').run(`learning:${r.tenant}:${r.learner}`);
       return {...this.report(p,r.id,true),sessionId:id};
     });

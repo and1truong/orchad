@@ -4,7 +4,7 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {cmi5Fixture} from './cmi5-fixture.ts';
-import {cmi5Category,cmi5Extension} from '../src/server/cmi5.ts';
+import {cmi5Category,cmi5MoveCategory,cmi5Extension} from '../src/server/cmi5.ts';
 
 test('administrative waiver uses its own capability-free session, revokes the current AU and rolls up without inventing learner outcomes',async()=>{
   const s=await cmi5Fixture();try {
@@ -15,7 +15,7 @@ test('administrative waiver uses its own capability-free session, revokes the cu
     assert.notEqual(first.sessionId,launch.sessionId);assert.throws(()=>s.cmi5.authenticate(r.header),/revoked/);
     const session=s.db.prepare('SELECT * FROM cmi5_sessions WHERE id=?').get(first.sessionId) as any;assert.equal(session.expires,0);assert.equal(session.auth_hash,null);assert.equal(session.browser_session,'');assert.throws(()=>s.cmi5.resource(session.id,'au.js'));assert.equal(s.cmi5.fetch(session.fetch_hash)['error-code'],'2');
     const rows=s.db.prepare('SELECT * FROM cmi5_statements WHERE session_id=?').all(session.id) as any[];assert.deepEqual(rows.map(v=>v.verb),['waived']);
-    const v=JSON.parse(rows[0].statement);assert.equal(v.context.extensions[cmi5Extension+'sessionid'],session.id);assert.equal(v.context.registration,launch.registrationId);assert.equal(v.object.id,r.query.activityId);assert.deepEqual(v.context.contextActivities.category,[{id:cmi5Category}]);assert.deepEqual(v.result,{extensions:{'https://w3id.org/xapi/cmi5/result/extensions/reason':'Administrative'}});
+    const v=JSON.parse(rows[0].statement);assert.equal(v.context.extensions[cmi5Extension+'sessionid'],session.id);assert.equal(v.context.registration,launch.registrationId);assert.equal(v.object.id,r.query.activityId);assert.deepEqual(v.context.contextActivities.category,[{id:cmi5Category},{id:cmi5MoveCategory}]);assert.deepEqual(v.result,{success:true,completion:true,extensions:{'https://w3id.org/xapi/cmi5/result/extensions/reason':'Administrative'}});
     assert.equal(s.service.context(s.learner.id,'learning:demo:learner-a').revision,before+1);assert.deepEqual(s.cmi5.waive(s.admin,args),{...first,recovered:true});
     assert.throws(()=>s.cmi5.waive(s.admin,{...args,reason:'Equivalent AU'}),/changed/);assert.throws(()=>s.cmi5.waive(s.admin,{...s.args(),registrationId:launch.registrationId,auId:launch.auId,reason:'Tested Out'}),/already/);
     const final=s.cmi5.waive(s.admin,{...s.args(),registrationId:launch.registrationId,auId:'https://content.example.test/au/practice',reason:'Equivalent Outside Activity'});assert.equal(final.satisfied,true);

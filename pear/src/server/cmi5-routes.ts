@@ -50,6 +50,8 @@ export function createCMI5ContentHost(service:CMI5Service) {
     reply.header('Cache-Control','no-store').header('Referrer-Policy','no-referrer').header('X-Content-Type-Options','nosniff')
       .header('Cross-Origin-Resource-Policy','same-origin').header('Permissions-Policy','camera=(), microphone=(), geolocation=(), payment=(), usb=()')
       .header('Content-Security-Policy',"default-src 'none'; frame-ancestors "+origins.pearOrigin);
+    if(req.url.startsWith('/cmi5/xapi/'))reply.header('X-Experience-API-Version','1.0.3');
+    if(req.url.startsWith('/cmi5/xapi/statements'))reply.header('X-Experience-API-Consistent-Through',new Date().toISOString());
     if(req.headers.host!==origins.contentHost)reject('FORBIDDEN','Content Host mismatch');
     if(req.headers.cookie)reject('FORBIDDEN','Content host does not accept browser cookies');
     const origin=req.headers.origin,fetchRoute=/^\/cmi5\/fetch\/([^/?]+)$/.exec(req.url),xapi=req.url.startsWith('/cmi5/xapi/');
@@ -70,9 +72,8 @@ export function createCMI5ContentHost(service:CMI5Service) {
   });
   app.addHook('preHandler',async(req,reply)=>{
     if(!req.url.startsWith('/cmi5/xapi/'))return;
-    reply.header('X-Experience-API-Version','1.0.3');
-    if(req.url.startsWith('/cmi5/xapi/statements'))reply.header('X-Experience-API-Consistent-Through',new Date().toISOString());
-    if(req.headers['x-experience-api-version']!=='1.0.3')reject('INVALID_ARGUMENT','xAPI 1.0.3 header required');
+    // About is how a client discovers versions, so it never rejects on this header.
+    if(req.routeOptions.url!=='/cmi5/xapi/about'&&!/^1\.0(?:\.\d+)?$/.test(String(req.headers['x-experience-api-version'])))reject('INVALID_ARGUMENT','xAPI 1.0.x version header required');
     service.authenticate(req.headers.authorization,req.url.startsWith('/cmi5/xapi/statements'));
   });
   app.get('/health',async()=>({service:'pear-cmi5-content',profile:'pear-cmi5-quartz/2'}));
