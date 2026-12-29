@@ -47,12 +47,17 @@ function languageMap(el: Element) {
   if (!Object.keys(result).length || Object.keys(result).length > 16) cmi5Invalid('1–16 localized strings required');
   return result;
 }
-export function cmi5RemoteURL(href: string) {
+// Also used for attachment fileUrl, which is stored metadata and never launched.
+export function cmi5URL(href: string) {
   if (href.length > 4096 || /[\s\\\u0000-\u001f\u007f]/.test(href)) cmi5Invalid('invalid remote AU URL');
   let url: URL;try {url = new URL(href);}catch {cmi5Invalid('absolute remote AU URL required');}
   if (url!.username || url!.password || url!.protocol !== 'https:' && !(url!.protocol === 'http:' && ['localhost','127.0.0.1','[::1]'].includes(url!.hostname))) cmi5Invalid('HTTPS or loopback HTTP AU without userinfo required');
-  if (['endpoint','fetch','actor','registration','activityId'].some(k => url!.searchParams.has(k))) cmi5Invalid('reserved AU launch query name');
   return url!.href;
+}
+export function cmi5RemoteURL(href: string) {
+  const url = cmi5URL(href);
+  if (['endpoint','fetch','actor','registration','activityId'].some(k => new URL(url).searchParams.has(k))) cmi5Invalid('reserved AU launch query name');
+  return url;
 }
 export async function inspectCMI5Package(bytes: Buffer, format: 'zip' | 'xml' = 'zip') {
   if (!bytes.length || bytes.length > (format === 'xml' ? packageLimits.manifest : packageLimits.archive)) cmi5Invalid('package format quota exceeded');

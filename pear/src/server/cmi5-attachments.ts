@@ -1,7 +1,7 @@
 import {createHash,randomUUID} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
 import {parseUniqueJSON} from '../shared/json-unique.ts';
-import {cmi5Invalid,cmi5IRI,cmi5RemoteURL} from './cmi5-package.ts';
+import {cmi5Invalid,cmi5IRI,cmi5URL} from './cmi5-package.ts';
 import {xapiObject,xapiLanguageMap} from './cmi5-xapi.ts';
 
 export const attachmentLimits={transmission:256*1024,json:64*1024,bytes:32*1024,parts:4,registration:512*1024,tenant:16*1024*1024};
@@ -13,7 +13,7 @@ export function attachmentHash(bytes:Buffer,hash:string){return createHash(hash.
 export function validateAttachments(value:any) {
   if(value===undefined)return [];
   if(!Array.isArray(value)||value.length>attachmentLimits.parts)cmi5Invalid('at most four attachment objects required');
-  for(const a of value){xapiObject(a,['usageType','display','description','contentType','length','sha2','fileUrl'],['usageType','display','contentType','length','sha2']);if(!cmi5IRI(a.usageType)||typeof a.contentType!=='string'||!media.test(a.contentType)||!Number.isSafeInteger(a.length)||a.length<0||a.length>attachmentLimits.bytes||typeof a.sha2!=='string'||!sha2.test(a.sha2))cmi5Invalid('bounded attachment metadata, media type and SHA-2 required');xapiLanguageMap(a.display);if(!Object.keys(a.display).length)cmi5Invalid('attachment display required');if(a.description!==undefined)xapiLanguageMap(a.description);if(a.fileUrl!==undefined)cmi5RemoteURL(a.fileUrl);}
+  for(const a of value){xapiObject(a,['usageType','display','description','contentType','length','sha2','fileUrl'],['usageType','display','contentType','length','sha2']);if(!cmi5IRI(a.usageType)||typeof a.contentType!=='string'||!media.test(a.contentType)||!Number.isSafeInteger(a.length)||a.length<0||a.length>attachmentLimits.bytes||typeof a.sha2!=='string'||!sha2.test(a.sha2))cmi5Invalid('bounded attachment metadata, media type and SHA-2 required');xapiLanguageMap(a.display);if(!Object.keys(a.display).length)cmi5Invalid('attachment display required');if(a.description!==undefined)xapiLanguageMap(a.description);if(a.fileUrl!==undefined)cmi5URL(a.fileUrl);}
   return value as any[];
 }
 export function parseCMI5Multipart(bytes:Buffer,contentType:string):{body:any;parts:AttachmentParts} {
