@@ -33,7 +33,12 @@ test('client version, stored and authority, high-precision UTC timestamps and nu
     const {version,stored,authority,...retry}=init;assert.deepEqual(f.cmi5.write(r.header,retry),[init.id]);
     const allowed=(extra:object)=>{const s=r.statement('experienced',undefined,extra);s.context.contextActivities.category=[];return s;};
     for(const suffix of ['+00:00','+0000','+00']){const s=allowed({timestamp:now().replace('Z',suffix)});f.cmi5.write(r.header,s);assert.equal(f.cmi5.read(r.header,{statementId:s.id}).version,'1.0.0');}
-    for(const extra of [{timestamp:now().replace('Z','-00:00')},{timestamp:now().replace('Z','+07:00')},{version:'0.95'},{version:'1.1.0'},{version:1},{stored:'yesterday'},{authority:{}},{result:null}])assert.throws(()=>f.cmi5.write(r.header,allowed(extra)),/Invalid cmi5/,JSON.stringify(extra));
+    const local=new Date(Date.now()+7*3600e3).toISOString().replace('Z','+07:00');
+    for(const timestamp of [local,now().replace('Z','-00:00')])assert.throws(()=>f.cmi5.write(r.header,allowed({timestamp})),/UTC timestamp/,timestamp);
+    assert.throws(()=>f.cmi5.write(r.header,allowed({timestamp:'2026-13-01T00:00:00Z'})),/ISO 8601 timestamp/);
+    assert.throws(()=>f.cmi5.read(r.header,{since:now().replace('Z','-00:00')}),/ISO 8601 timestamp/);
+    const linked=(fileUrl:unknown)=>({attachments:[{usageType:'urn:original:file',display:{en:'File'},contentType:'text/plain',length:1,sha2:'a'.repeat(64),fileUrl}]});
+    for(const extra of [linked(null),linked(5),{version:'0.95'},{version:'1.1.0'},{version:1},{stored:'yesterday'},{authority:{}},{result:null}])assert.throws(()=>f.cmi5.write(r.header,allowed(extra)),/Invalid cmi5/,JSON.stringify(extra));
     const since=new Date(Date.now()-60000).toISOString();
     for(const value of [since,since.replace('Z','999999+0000'),since.replace('Z','+00')])assert.ok(f.cmi5.read(r.header,{since:value}).statements.length>0,value);
   }finally{await f.close();}
@@ -61,4 +66,8 @@ test('XSD-valid course structures may omit langstring lang, pad attributes and w
   const xml=cmi5XML().replace('<langstring lang="en">Introduction</langstring>','<langstring>Introduction</langstring>').replace('masteryScore="0.75"','masteryScore=" .5 "').replace('id="https://content.example.test/au/intro" moveOn="CompletedAndPassed"','id=" https://content.example.test/au/intro " moveOn=" CompletedAndPassed "').replace('idref="https://content.example.test/objective"','idref=" https://content.example.test/objective "');
   const au=(await inspectCMI5Package(cmi5ZIP(xml))).manifest.aus[0]!;
   assert.deepEqual({...au.names},{und:'Introduction'});assert.equal(au.masteryScore,0.5);assert.equal(au.id,'https://content.example.test/au/intro');assert.equal(au.moveOn,'CompletedAndPassed');
+  const names=async(title:string)=>({...(await inspectCMI5Package(cmi5ZIP(cmi5XML().replace('<langstring lang="en">Introduction</langstring>',title)))).manifest.aus[0]!.names});
+  assert.deepEqual(await names('<langstring xml:lang="fr">Entrée</langstring>'),{fr:'Entrée'});
+  assert.deepEqual(await names('<langstring>First</langstring><langstring>Second</langstring>'),{und:'First'});
+  await assert.rejects(names('<langstring lang="en">One</langstring><langstring lang="EN">Two</langstring>'),/unique language tags/);
 });

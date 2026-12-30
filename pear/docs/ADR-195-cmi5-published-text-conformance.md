@@ -13,10 +13,14 @@ regression in `tests/cmi5-conformance.test.ts`.
 | Data 4.5: timestamp precision and UTC spelling | At most 3 fraction digits, `Z` only | Any precision within 40 characters (ordering keeps ms); `+00:00`, `+0000`, `+00`. `-00:00` and non-UTC statement times rejected |
 | Data 2.2: no null values | `result: null` accepted | Rejected |
 | RFC 2046 5.1.1: preamble, epilogue, delimiter padding; other media type parameters | Rejected | Accepted |
-| XSD / cmi5 13.1: optional `langstring/@lang`, trimmed values, `.5` decimals | Rejected | Accepted; untagged text is `und` |
+| XSD / cmi5 13.1: optional `langstring/@lang`, trimmed values, `.5` decimals | Rejected | Accepted; `xml:lang` is read when `lang` is absent, otherwise text is `und` and the first untagged string wins |
 
 Stored statements now report version `1.0.0` instead of `1.0.3`, as Data 2.4.10
 requires. No schema change.
+
+Statements keep their timestamp text, but cmi5 9.3 ordering compares
+milliseconds: two statements within one millisecond count as simultaneous. Data
+4.5 allows an LRS to truncate to 3 decimal digits.
 
 Known differences left open:
 

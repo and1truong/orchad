@@ -50,11 +50,11 @@ export function xapiResult(result:any,defined=false) {
 // separate mandatory UTC/source-time/lifecycle validation.
 export function xapiQueryTime(v:unknown):string|undefined {
   if(v===undefined)return undefined;
-  if(typeof v!=='string'||v.length>40)cmi5Invalid('valid xAPI query timestamp required');
+  if(typeof v!=='string'||v.length>40)cmi5Invalid('valid ISO 8601 timestamp required');
   const match=/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(\.\d+)?(Z|[+-]\d{2}(?::?\d{2})?)$/.exec(v);
-  if(!match||/^-00(:?00)?$/.test(match[3]!))cmi5Invalid('valid xAPI query timestamp required');
+  if(!match||/^-00(:?00)?$/.test(match[3]!))cmi5Invalid('valid ISO 8601 timestamp required');
   const offset=match[3]==='Z'?'Z':match[3]!.slice(0,3)+':'+(match[3]!.slice(3).replace(':','')||'00'),time=Date.parse(match[1]+(match[2]??'')+offset);
-  if(!Number.isFinite(time))cmi5Invalid('valid xAPI query timestamp required');
+  if(!Number.isFinite(time))cmi5Invalid('valid ISO 8601 timestamp required');
   const local=new Date(match[1]+'Z');if(local.toISOString().slice(0,19)!==match[1])cmi5Invalid('invalid calendar date');
   if(offset!=='Z'&&(Number(offset.slice(1,3))>23||Number(offset.slice(4))>59))cmi5Invalid('invalid UTC offset');
   return new Date(time).toISOString();

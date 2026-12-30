@@ -42,9 +42,10 @@ function languageMap(el: Element) {
   shape(el, ['langstring'], [], ['langstring']);
   const result: Record<string,string> = Object.create(null);
   for (const n of children(el).filter(n => n.namespaceURI === cmi5Namespace)) {
-    const lang = attribute(n,'lang') ?? 'und'; // optional in the XSD
-    if (!lang || !/^[a-z]{1,8}(?:-[a-z0-9]{1,8})*$/i.test(lang) || Object.hasOwn(result, lang.toLowerCase()) || Array.from(n.attributes).some(a => a.name !== 'lang' && (!a.namespaceURI || a.namespaceURI === cmi5Namespace))) cmi5Invalid('unique language tags required');
-    result[lang.toLowerCase()] = text(n);
+    // lang is optional in the XSD; xml:lang is the usual other way to declare it.
+    const declared = attribute(n,'lang') ?? (n.getAttributeNS('http://www.w3.org/XML/1998/namespace','lang')?.trim() || null), lang = declared ?? 'und';
+    if (!lang || !/^[a-z]{1,8}(?:-[a-z0-9]{1,8})*$/i.test(lang) || declared !== null && Object.hasOwn(result, lang.toLowerCase()) || Array.from(n.attributes).some(a => a.name !== 'lang' && (!a.namespaceURI || a.namespaceURI === cmi5Namespace))) cmi5Invalid('unique language tags required');
+    const value = text(n); result[lang.toLowerCase()] ??= value; // the first untagged string wins
   }
   if (!Object.keys(result).length || Object.keys(result).length > 16) cmi5Invalid('1–16 localized strings required');
   return result;
