@@ -56,13 +56,6 @@ export function xapiQueryTime(v:unknown):string|undefined {
   if(match[3]!=='Z'&&(Number(match[3]!.slice(1,3))>23||Number(match[3]!.slice(4))>59))cmi5Invalid('invalid UTC offset');
   return new Date(v).toISOString();
 }
-// Statement timestamps are stored verbatim, so accept the wider ISO 8601 forms
-// (any fraction precision, hh or hhmm offsets) that since/until queries do not.
-export function xapiTimestamp(v:unknown) {
-  const m=typeof v==='string'&&v.length<=64&&/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:[.,]\d+)?(?:Z|([+-]\d{2})(?::?(\d{2}))?)$/.exec(v);
-  if(!m)cmi5Invalid('valid ISO 8601 Statement timestamp required');
-  xapiQueryTime(m[1]+(m[2]?m[2]+':'+(m[3]??'00'):'Z'));
-}
 export function statementFormat(value:any,format:string,language?:string):any {
   const copy=structuredClone(value);
   const ranges=(language??'').slice(0,4096).split(',').slice(0,32).map((part,index)=>{const [tag,...params]=part.trim().split(';');const weight=params.find(p=>p.trim().startsWith('q='))?.trim().slice(2),q=weight===undefined?1:Number(weight);return {tag:tag!.toLowerCase(),q:Number.isFinite(q)&&q>=0&&q<=1?q:0,index};}).filter(r=>r.q>0).sort((a,b)=>b.q-a.q||a.index-b.index);

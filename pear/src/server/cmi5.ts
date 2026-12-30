@@ -229,7 +229,7 @@ export class CMI5Service {
     if(!c.contextActivities.grouping?.some((v:any)=>v.id===s.au.id))reject('FORBIDDEN','Publisher grouping required');
     const categories=c.contextActivities.category??[], defined=categories.some((v:any)=>v.id===cmi5Category), verb=input.verb.id.startsWith(exp)?input.verb.id.slice(exp.length):input.verb.id;
     if(input.verb.id===exp+'voided')reject('FORBIDDEN','AU credentials cannot void statements');
-    const result=xapiResult(input.result??{},defined);
+    const result=xapiResult(input.result===undefined?{}:input.result,defined);
     if((c.revision!==undefined||c.platform!==undefined)&&(input.object.objectType??'Activity')!=='Activity')cmi5Invalid('revision/platform require an Activity object');
     if(defined) {
       if(!['initialized','completed','passed','failed','terminated'].includes(verb)||input.verb.id!==exp+verb)cmi5Invalid('AU cannot issue LMS-only or unknown defined verbs');

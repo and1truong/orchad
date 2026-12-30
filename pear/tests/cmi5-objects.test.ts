@@ -52,13 +52,14 @@ test('single context Activity values are accepted and returned as arrays',async(
     assert.doesNotThrow(()=>f.cmi5.write(r.header,retry));
   }finally{await f.close();}
 });
-test('batches missing IDs report the UUID rule and SubStatement timestamps accept ISO 8601 forms verbatim',async()=>{
+test('SubStatement timestamps take any ISO 8601 precision and offset form, and null results or missing IDs are named as such',async()=>{
   const f=await cmi5Fixture();try {
     const pkg=await f.publish(),r=f.runtime(f.launch(pkg.packageId));f.cmi5.write(r.header,r.statement('initialized'));
-    const plain=()=>{const s=r.statement('experienced');s.context.contextActivities.category=[];return s;};
-    assert.throws(()=>f.cmi5.write(r.header,[{...plain(),id:undefined},{...plain(),id:undefined}]),/UUID/);
-    const sub=(timestamp:string)=>{const s=plain();s.object={objectType:'SubStatement',actor:JSON.parse(r.query.agent),verb:{id:'urn:original:verb'},object:{id:'urn:original:activity'},timestamp};return s;};
-    for(const timestamp of ['2026-10-13T12:00:00.1234567Z','2026-10-13T19:00:00+0700','2026-10-13T19:00:00,5+07']){const s=sub(timestamp);f.cmi5.write(r.header,s);assert.equal(f.cmi5.read(r.header,{statementId:s.id}).object.timestamp,timestamp);}
-    for(const timestamp of ['2026-10-13','2026-10-13T12:00:00','2026-02-30T00:00:00Z','2026-10-13T12:00:00+99'])assert.throws(()=>f.cmi5.write(r.header,sub(timestamp)));
+    const make=(extra:any={})=>{const s=r.statement('experienced');s.context.contextActivities.category=[];return Object.assign(s,extra);};
+    const sub=(timestamp:any)=>make({object:{objectType:'SubStatement',actor:JSON.parse(r.query.agent),verb:{id:'urn:original:verb'},object:{id:'urn:original:activity'},timestamp}});
+    for(const time of ['2026-10-13T12:00:00.123456789Z','2026-10-13T12:00:00+0700','2026-10-13T12:00:00.1234-07','2026-10-13T12:00:00+05:30']){const s=sub(time);f.cmi5.write(r.header,s);assert.equal(f.cmi5.read(r.header,{statementId:s.id}).object.timestamp,time);}
+    for(const time of [null,'2026-10-13T12:00:00','2026-10-13T12:00:00.1234567890Z','2026-10-13T12:00:00+7','2026-10-13T12:00:00+2500','2026-02-30T12:00:00.123456Z'])assert.throws(()=>f.cmi5.write(r.header,sub(time)),/timestamp|calendar|offset/,String(time));
+    assert.throws(()=>f.cmi5.write(r.header,make({result:null})),/JSON property/);
+    assert.throws(()=>f.cmi5.write(r.header,[make({id:undefined}),make({id:undefined})]),/UUID/);
   }finally{await f.close();}
 });
