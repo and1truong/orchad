@@ -10,7 +10,7 @@ regression in `tests/cmi5-conformance.test.ts`.
 | Communication 3.3: accept `1.0` and any `1.0.x` version header | Only `1.0.3` | 1.0.x. Missing, older and 1.1+ rejected. About ignores the header |
 | Communication 3.3: version header on every response | Missing on early rejections | Set before Host/credential checks |
 | Data 2.4.8–2.4.10: client `version`, `stored`, `authority` | Rejected as unknown | `version` must be 1.0.x, is retained (default `1.0.0`) and ignored by retry comparison; `stored`/`authority` validated then overwritten |
-| Data 4.5: timestamp precision and UTC spelling | At most 3 fraction digits, `Z` only | Any precision within 40 characters (ordering keeps ms); `+00:00`, `+0000`, `+00`. `-00:00` and non-UTC statement times rejected |
+| Data 4.5: timestamp precision and UTC spelling | At most 3 fraction digits, `Z` only | Up to 9 fraction digits (ordering keeps ms); `+00:00`, `+0000`, `+00`. `-00:00` and non-UTC statement times rejected |
 | Data 2.2: no null values | `result: null` accepted | Rejected |
 | RFC 2046 5.1.1: preamble, epilogue, delimiter padding; other media type parameters | Rejected | Accepted |
 | XSD / cmi5 13.1: optional `langstring/@lang`, trimmed values, `.5` decimals | Rejected | Accepted; `xml:lang` is read when `lang` is absent, otherwise text is `und` and the first untagged string wins |
