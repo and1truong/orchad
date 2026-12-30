@@ -20,11 +20,6 @@ export function xapiContext(v:any,scope:(id:string)=>void) {
   if(v.contextActivities!==undefined){xapiObject(v.contextActivities,['parent','grouping','category','other']);for(const [key,value] of Object.entries(v.contextActivities)){const values=v.contextActivities[key]=Array.isArray(value)?value:[value];if(values.length>32)cmi5Invalid('bounded context activity lists required');values.forEach(xapiActivity);}}
   if(v.extensions!==undefined)xapiExtensions(v.extensions);if(v.instructor!==undefined)xapiAgent(v.instructor);if(v.team!==undefined){if(v.team?.objectType!=='Group')cmi5Invalid('context team must be a Group');xapiAgent(v.team);}if(v.statement!==undefined)xapiStatementRef(v.statement,scope);
 }
-// ISO 8601 also allows finer fractions and ±hh or ±hhmm offsets than xAPI
-// queries take. Normalize only to validate; the value is stored verbatim.
-function subStatementTime(v:unknown) {
-  xapiQueryTime(typeof v==='string'?v.replace(/(\.\d{3})\d{1,6}(?!\d)/,'$1').replace(/(T.*[+-]\d{2})(\d{2})?$/,(_,head,minutes='00')=>head+':'+minutes):v);
-}
 export function xapiStatementObject(v:any,scope:(id:string)=>void,depth=0) {
   if(!v||typeof v!=='object'||Array.isArray(v))cmi5Invalid('statement object required');
   switch(v.objectType??'Activity') {
@@ -34,7 +29,7 @@ export function xapiStatementObject(v:any,scope:(id:string)=>void,depth=0) {
     case 'SubStatement': {
       if(depth)cmi5Invalid('nested SubStatements are forbidden');xapiObject(v,['objectType','actor','verb','object','result','context','timestamp'],['objectType','actor','verb','object']);xapiAgent(v.actor);xapiObject(v.verb,['id','display'],['id']);if(!cmi5IRI(v.verb.id))cmi5Invalid('verb IRI required');if(v.verb.display!==undefined)xapiLanguageMap(v.verb.display);xapiStatementObject(v.object,scope,depth+1);
       if(v.verb.id==='http://adlnet.gov/expapi/verbs/voided')cmi5Invalid('SubStatements cannot void Statements');
-      if(v.result!==undefined)xapiResult(v.result);if(v.context!==undefined){xapiContext(v.context,scope);if((v.context.revision!==undefined||v.context.platform!==undefined)&&(v.object.objectType??'Activity')!=='Activity')cmi5Invalid('revision/platform require an Activity object');}if(v.timestamp!==undefined)subStatementTime(v.timestamp);return;
+      if(v.result!==undefined)xapiResult(v.result);if(v.context!==undefined){xapiContext(v.context,scope);if((v.context.revision!==undefined||v.context.platform!==undefined)&&(v.object.objectType??'Activity')!=='Activity')cmi5Invalid('revision/platform require an Activity object');}if(v.timestamp!==undefined)xapiQueryTime(v.timestamp);return;
     }
     default:cmi5Invalid('unsupported statement object type');
   }

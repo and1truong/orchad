@@ -38,7 +38,7 @@ test('client version, stored and authority, high-precision UTC timestamps and nu
     assert.throws(()=>f.cmi5.write(r.header,allowed({timestamp:'2026-13-01T00:00:00Z'})),/ISO 8601 timestamp/);
     assert.throws(()=>f.cmi5.read(r.header,{since:now().replace('Z','-00:00')}),/ISO 8601 timestamp/);
     const linked=(fileUrl:unknown)=>({attachments:[{usageType:'urn:original:file',display:{en:'File'},contentType:'text/plain',length:1,sha2:'a'.repeat(64),fileUrl}]});
-    for(const extra of [linked(null),linked(5),{version:'0.95'},{version:'1.1.0'},{version:1},{stored:'yesterday'},{authority:{}},{result:null}])assert.throws(()=>f.cmi5.write(r.header,allowed(extra)),/Invalid cmi5/,JSON.stringify(extra));
+    for(const extra of [{timestamp:now().replace('Z','4567890Z')},linked(null),linked(5),{version:'0.95'},{version:'1.1.0'},{version:1},{stored:'yesterday'},{authority:{}},{result:null}])assert.throws(()=>f.cmi5.write(r.header,allowed(extra)),/Invalid cmi5/,JSON.stringify(extra));
     const since=new Date(Date.now()-60000).toISOString();
     for(const value of [since,since.replace('Z','999999+0000'),since.replace('Z','+00')])assert.ok(f.cmi5.read(r.header,{since:value}).statements.length>0,value);
   }finally{await f.close();}
