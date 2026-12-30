@@ -23,8 +23,8 @@ bare units, mixed week/date/time and non-lowest fractions are rejected.
 Statement queries recursively inherit each non-time verb/Activity filter through
 object StatementRefs. Apply since/until/order/cursor to the targeting row's own
 stored time, and retain the registration and snapshot ceiling. UNION terminates
-cycles. A materialized scoped target relation lets SQLite index reference joins
-without parsing entire statement bodies for every recursive edge. Context-only
+cycles. Each filtered query loads the scoped reference edges once and walks them
+in memory, so cost stays linear in the registration's statements. Context-only
 statement references do not affect filtering. Related Activity filters include
 SubStatement objects and their context. Agent query permission remains the own
 launch Agent; root actor scope already constrains all returned statements.

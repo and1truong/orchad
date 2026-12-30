@@ -1,5 +1,5 @@
 import {cmi5Invalid,cmi5IRI} from './cmi5-package.ts';
-import {xapiObject,xapiActivity,xapiLanguageMap,xapiLanguage,xapiExtensions,xapiUUID,xapiQueryTime,xapiResult} from './cmi5-xapi.ts';
+import {xapiObject,xapiActivity,xapiLanguageMap,xapiLanguage,xapiExtensions,xapiUUID,xapiTimestamp,xapiResult} from './cmi5-xapi.ts';
 
 export function xapiAgent(v:any,group=true) {
   xapiObject(v,['objectType','name','account','mbox','mbox_sha1sum','openid',...(group?['member']:[])]);
@@ -29,7 +29,7 @@ export function xapiStatementObject(v:any,scope:(id:string)=>void,depth=0) {
     case 'SubStatement': {
       if(depth)cmi5Invalid('nested SubStatements are forbidden');xapiObject(v,['objectType','actor','verb','object','result','context','timestamp'],['objectType','actor','verb','object']);xapiAgent(v.actor);xapiObject(v.verb,['id','display'],['id']);if(!cmi5IRI(v.verb.id))cmi5Invalid('verb IRI required');if(v.verb.display!==undefined)xapiLanguageMap(v.verb.display);xapiStatementObject(v.object,scope,depth+1);
       if(v.verb.id==='http://adlnet.gov/expapi/verbs/voided')cmi5Invalid('SubStatements cannot void Statements');
-      if(v.result!==undefined)xapiResult(v.result);if(v.context!==undefined){xapiContext(v.context,scope);if((v.context.revision!==undefined||v.context.platform!==undefined)&&(v.object.objectType??'Activity')!=='Activity')cmi5Invalid('revision/platform require an Activity object');}if(v.timestamp!==undefined)xapiQueryTime(v.timestamp);return;
+      if(v.result!==undefined)xapiResult(v.result);if(v.context!==undefined){xapiContext(v.context,scope);if((v.context.revision!==undefined||v.context.platform!==undefined)&&(v.object.objectType??'Activity')!=='Activity')cmi5Invalid('revision/platform require an Activity object');}if(v.timestamp!==undefined)xapiTimestamp(v.timestamp);return;
     }
     default:cmi5Invalid('unsupported statement object type');
   }

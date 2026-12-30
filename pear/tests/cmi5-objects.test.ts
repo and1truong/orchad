@@ -52,3 +52,13 @@ test('single context Activity values are accepted and returned as arrays',async(
     assert.doesNotThrow(()=>f.cmi5.write(r.header,retry));
   }finally{await f.close();}
 });
+test('batches missing IDs report the UUID rule and SubStatement timestamps accept ISO 8601 forms verbatim',async()=>{
+  const f=await cmi5Fixture();try {
+    const pkg=await f.publish(),r=f.runtime(f.launch(pkg.packageId));f.cmi5.write(r.header,r.statement('initialized'));
+    const plain=()=>{const s=r.statement('experienced');s.context.contextActivities.category=[];return s;};
+    assert.throws(()=>f.cmi5.write(r.header,[{...plain(),id:undefined},{...plain(),id:undefined}]),/UUID/);
+    const sub=(timestamp:string)=>{const s=plain();s.object={objectType:'SubStatement',actor:JSON.parse(r.query.agent),verb:{id:'urn:original:verb'},object:{id:'urn:original:activity'},timestamp};return s;};
+    for(const timestamp of ['2026-10-13T12:00:00.1234567Z','2026-10-13T19:00:00+0700','2026-10-13T19:00:00,5+07']){const s=sub(timestamp);f.cmi5.write(r.header,s);assert.equal(f.cmi5.read(r.header,{statementId:s.id}).object.timestamp,timestamp);}
+    for(const timestamp of ['2026-10-13','2026-10-13T12:00:00','2026-02-30T00:00:00Z','2026-10-13T12:00:00+99'])assert.throws(()=>f.cmi5.write(r.header,sub(timestamp)));
+  }finally{await f.close();}
+});

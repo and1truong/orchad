@@ -250,8 +250,8 @@ export class CMI5Service {
     return this.transaction(()=>{
       const s=this.authenticate(header,true), batch=Array.isArray(body)?body:[body];
       if(!batch.length||batch.length>20||Buffer.byteLength(JSON.stringify(batch))>64*1024)cmi5Invalid('1–20 bounded statements required');
-      const references=new Set<string>(batch.map(v=>typeof v?.id==='string'?v.id.toLowerCase():''));
-      if(references.size!==batch.length)cmi5Invalid('duplicate statement ID in batch');
+      const ids=batch.flatMap(v=>typeof v?.id==='string'?[v.id.toLowerCase()]:[]),references=new Set<string>(ids);
+      if(references.size!==ids.length)cmi5Invalid('duplicate statement ID in batch');
       const values=batch.map(v=>this.validate(s,v,references)), changed:string[]=[];
       const added=saveCMI5Attachments(this.db,s,values.flatMap(v=>v.statement.attachments??[]),parts);
       for(const v of values) {
@@ -328,14 +328,21 @@ export class CMI5Service {
     }
     const where=['registration_id=?','sequence<=?','sequence>?'],args:any[]=[s.registration_id,ceiling,after];
     if(since){where.push('stored>?');args.push(since);}if(until){where.push('stored<=?');args.push(until);}
-    const ctes=["targets(id,target) AS MATERIALIZED (SELECT id,lower(json_extract(statement,'$.object.id')) FROM cmi5_statements WHERE registration_id=? AND json_extract(statement,'$.object.objectType')='StatementRef')"],filterArgs:any[]=[s.registration_id];
-    const matching=(name:string,condition:string,values:any[])=>{ctes.push(`${name}(id) AS (SELECT id FROM cmi5_statements WHERE registration_id=? AND (${condition}) UNION SELECT t.id FROM targets t JOIN ${name} matched ON t.target=matched.id)`);filterArgs.push(s.registration_id,...values);where.push(`id IN(SELECT id FROM ${name})`);};
-    if(q.verb!==undefined)matching('verbMatches',"json_extract(statement,'$.verb.id')=?",[q.verb]);
-    if(q.activity!==undefined){const conditions=["json_extract(statement,'$.object.id')=?"],values=[q.activity];if(related){conditions.push("json_extract(statement,'$.object.objectType')='SubStatement' AND json_extract(statement,'$.object.object.id')=?","EXISTS(SELECT 1 FROM json_each(statement,'$.context.contextActivities') AS groups,json_each(groups.value) AS activity WHERE json_extract(activity.value,'$.id')=?)","EXISTS(SELECT 1 FROM json_each(statement,'$.object.context.contextActivities') AS groups,json_each(groups.value) AS activity WHERE json_extract(activity.value,'$.id')=?)");values.push(q.activity,q.activity,q.activity);}matching('activityMatches',conditions.join(' OR '),values);}
+    // Walk StatementRefs here: SQLite cannot index a materialized relation inside
+    // a recursive step, which made long reference chains quadratic.
+    let sources:Map<string,string[]>|undefined;
+    const matching=(condition:string,values:any[])=>{
+      if(!sources){sources=new Map();for(const ref of this.db.prepare("SELECT id,lower(json_extract(statement,'$.object.id')) AS target FROM cmi5_statements WHERE registration_id=? AND json_extract(statement,'$.object.objectType')='StatementRef'").all(s.registration_id) as any[]){const group=sources.get(ref.target)??[];group.push(ref.id);sources.set(ref.target,group);}}
+      // A Set visits members added while iterating and ignores repeats, so cycles end.
+      const found=new Set((this.db.prepare(`SELECT id FROM cmi5_statements WHERE registration_id=? AND (${condition})`).all(s.registration_id,...values) as any[]).map(row=>row.id as string));
+      for(const id of found)for(const source of sources.get(id)??[])found.add(source);
+      where.push('id IN(SELECT value FROM json_each(?))');args.push(JSON.stringify([...found]));
+    };
+    if(q.verb!==undefined)matching("json_extract(statement,'$.verb.id')=?",[q.verb]);
+    if(q.activity!==undefined){const conditions=["json_extract(statement,'$.object.id')=?"],values=[q.activity];if(related){conditions.push("json_extract(statement,'$.object.objectType')='SubStatement' AND json_extract(statement,'$.object.object.id')=?","EXISTS(SELECT 1 FROM json_each(statement,'$.context.contextActivities') AS groups,json_each(groups.value) AS activity WHERE json_extract(activity.value,'$.id')=?)","EXISTS(SELECT 1 FROM json_each(statement,'$.object.context.contextActivities') AS groups,json_each(groups.value) AS activity WHERE json_extract(activity.value,'$.id')=?)");values.push(q.activity,q.activity,q.activity);}matching(conditions.join(' OR '),values);}
     const direction=ascending?'ASC':'DESC',comparison=ascending?'>':'<';
     if(lastTime!==undefined){where.push(`(stored${comparison}? OR stored=? AND sequence${comparison}?)`);args.push(lastTime,lastTime,lastSequence);}
-    const prefix=ctes.length>1?'WITH RECURSIVE '+ctes.join(',')+' ':'';
-    const rows=this.db.prepare(`${prefix}SELECT * FROM cmi5_statements WHERE ${where.join(' AND ')} ORDER BY stored ${direction},sequence ${direction} LIMIT ?`).all(...(prefix?filterArgs:[]),...args,limit+1) as any[];
+    const rows=this.db.prepare(`SELECT * FROM cmi5_statements WHERE ${where.join(' AND ')} ORDER BY stored ${direction},sequence ${direction} LIMIT ?`).all(...args,limit+1) as any[];
     const page=rows.slice(0,limit),next=new URLSearchParams(q);next.delete('cursor');
     if(rows.length>limit){const last=page.at(-1);next.set('cursor',Buffer.from(JSON.stringify([filter,s.registration_id,ceiling,last.stored,last.sequence])).toString('base64url'));}
     return {statements:page.map(present),more:rows.length>limit?'/cmi5/xapi/statements?'+next:''};
