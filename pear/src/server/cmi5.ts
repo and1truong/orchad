@@ -229,7 +229,7 @@ export class CMI5Service {
     if(!c.contextActivities.grouping?.some((v:any)=>v.id===s.au.id))reject('FORBIDDEN','Publisher grouping required');
     const categories=c.contextActivities.category??[], defined=categories.some((v:any)=>v.id===cmi5Category), verb=input.verb.id.startsWith(exp)?input.verb.id.slice(exp.length):input.verb.id;
     if(input.verb.id===exp+'voided')reject('FORBIDDEN','AU credentials cannot void statements');
-    const result=xapiResult(input.result??{},defined);
+    const result=xapiResult(input.result===undefined?{}:input.result,defined);
     if((c.revision!==undefined||c.platform!==undefined)&&(input.object.objectType??'Activity')!=='Activity')cmi5Invalid('revision/platform require an Activity object');
     if(defined) {
       if(!['initialized','completed','passed','failed','terminated'].includes(verb)||input.verb.id!==exp+verb)cmi5Invalid('AU cannot issue LMS-only or unknown defined verbs');
@@ -250,8 +250,8 @@ export class CMI5Service {
     return this.transaction(()=>{
       const s=this.authenticate(header,true), batch=Array.isArray(body)?body:[body];
       if(!batch.length||batch.length>20||Buffer.byteLength(JSON.stringify(batch))>64*1024)cmi5Invalid('1–20 bounded statements required');
-      const references=new Set<string>(batch.map(v=>typeof v?.id==='string'?v.id.toLowerCase():''));
-      if(references.size!==batch.length)cmi5Invalid('duplicate statement ID in batch');
+      const ids=batch.flatMap(v=>typeof v?.id==='string'?[v.id.toLowerCase()]:[]),references=new Set<string>(ids);
+      if(references.size!==ids.length)cmi5Invalid('duplicate statement ID in batch');
       const values=batch.map(v=>this.validate(s,v,references)), changed:string[]=[];
       const added=saveCMI5Attachments(this.db,s,values.flatMap(v=>v.statement.attachments??[]),parts);
       for(const v of values) {
