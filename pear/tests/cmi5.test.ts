@@ -74,7 +74,7 @@ test('invalid lifecycle, forged identity/context, scores, verbs, duplicates and 
     const pkg=await s.publish(),launch=s.launch(pkg.packageId),r=s.runtime(launch);
     assert.throws(()=>s.cmi5.write(r.header,r.statement('completed',{completion:true,duration:'PT1M'})),/ordering/);
     s.cmi5.write(r.header,r.statement('initialized'));
-    for(const statement of [r.statement('passed',{success:true,duration:'PT1M',score:{scaled:0.1}}),r.statement('completed',{completion:true}),r.statement('completed',{completion:true,duration:'PT1M',score:{scaled:0.9}}),r.statement('failed',{success:true,duration:'PT1M'}),r.statement('voided'),r.statement('terminated',{duration:'P1Y'}),r.statement('initialized'),r.statement('completed',{completion:true,duration:'PT1M'},{actor:{objectType:'Agent',account:{homePage:s.origin,name:'someone'}}}),r.statement('completed',{completion:true,duration:'PT1M'},{timestamp:'2026-02-30T00:00:00Z'})]) {
+    for(const statement of [r.statement('passed',{success:true,duration:'PT1M',score:{scaled:0.1}}),r.statement('completed',{completion:true}),r.statement('completed',{completion:true,duration:'PT1M',score:{scaled:0.9}}),r.statement('failed',{success:true,duration:'PT1M'}),r.statement('voided'),r.statement('terminated',{duration:'P1'}),r.statement('initialized'),r.statement('completed',{completion:true,duration:'PT1M'},{actor:{objectType:'Agent',account:{homePage:s.origin,name:'someone'}}}),r.statement('completed',{completion:true,duration:'PT1M'},{timestamp:'2026-02-30T00:00:00Z'})]) {
       const before=s.db.prepare('SELECT COUNT(*) AS n FROM cmi5_statements').get()!.n;
       assert.throws(()=>s.cmi5.write(r.header,[r.statement('completed',{completion:true,duration:'PT1M'}),statement]));
       assert.equal(s.db.prepare('SELECT COUNT(*) AS n FROM cmi5_statements').get()!.n,before);
@@ -137,7 +137,8 @@ test('actual HTTP cmi5 host enforces origin, version, unique JSON, exact identit
     assert.equal((await s.content.inject({method:'POST',url:'/cmi5/fetch/'+token,headers:base})).json()['error-code'],'1');
     const headers={...base,authorization:'Basic '+fetch.json()['auth-token'],'x-experience-api-version':'1.0.3','content-type':'application/json'};
     assert.equal((await s.content.inject({url:'/cmi5/xapi/about',headers})).statusCode,200);
-    for(const changed of [{host:'evil.test'},{origin:s.origin},{cookie:'pear-session=forged'},{'x-experience-api-version':'2.0.0'},{authorization:s.adminLogin.headers.cookie}])assert.ok((await s.content.inject({url:'/cmi5/xapi/about',headers:{...headers,...changed}})).statusCode>=400);
+    for(const changed of [{host:'evil.test'},{origin:s.origin},{cookie:'pear-session=forged'},{authorization:s.adminLogin.headers.cookie}])assert.ok((await s.content.inject({url:'/cmi5/xapi/about',headers:{...headers,...changed}})).statusCode>=400);
+    assert.equal((await s.content.inject({url:'/cmi5/xapi/statements',headers:{...headers,'x-experience-api-version':'2.0.0'}})).statusCode,400);
     const url=new URL(launch.url),scope=new URLSearchParams({activityId:url.searchParams.get('activityId')!,agent:url.searchParams.get('actor')!,registration:launch.registrationId}),path='/cmi5/xapi/activities/state?'+scope;
     const state=await s.content.inject({url:path+'&stateId=LMS.LaunchData',headers});assert.equal(state.statusCode,200);assert.ok(state.headers.etag);
     const context={...state.json().contextTemplate,registration:launch.registrationId};context.contextActivities.category=[{id:cmi5Category}];

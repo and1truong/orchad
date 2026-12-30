@@ -12,20 +12,22 @@ import {boundedPage, reject} from './errors.ts';
 import {cmi5Invalid, cmi5IRI, cmi5RemoteURL, inspectCMI5Package, type CMI5AU, type CMI5Manifest, type CMI5Node} from './cmi5-package.ts';
 import {cmi5Document,documentRead,documentETag} from './cmi5-documents.ts';
 import {validateAttachments,saveCMI5Attachments,encodeCMI5Multipart,type AttachmentParts} from './cmi5-attachments.ts';
-import {xapiObject as object,xapiActivity,xapiLanguageMap,xapiLanguage,xapiExtensions,xapiQueryTime,statementFormat} from './cmi5-xapi.ts';
+import {xapiObject as object,xapiLanguageMap,xapiUUID,xapiResult,xapiDuration as duration,xapiQueryTime,statementFormat} from './cmi5-xapi.ts';
+import {xapiStatementObject,xapiContext,xapiAgent} from './cmi5-objects.ts';
 
 export const cmi5Category = 'https://w3id.org/xapi/cmi5/context/categories/cmi5';
 export const cmi5MoveCategory = 'https://w3id.org/xapi/cmi5/context/categories/moveon';
 export const cmi5Extension = 'https://w3id.org/xapi/cmi5/context/extensions/';
 const exp = 'http://adlnet.gov/expapi/verbs/', adl = 'https://w3id.org/xapi/adl/verbs/';
-const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const uuid = xapiUUID;
 const hash = (v: string | Buffer) => createHash('sha256').update(v).digest('hex');
 function stable(v: any): string {return Array.isArray(v) ? '[' + v.map(stable).join(',') + ']' : v && typeof v === 'object' ? '{' + Object.keys(v).sort().map(k => JSON.stringify(k)+':'+stable(v[k])).join(',') + '}' : JSON.stringify(v);}
 function timestamp(v: any) {
-  if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(v) || !Number.isFinite(Date.parse(v)) || Date.parse(v)>Date.now()+300000 || Date.parse(v)<0) cmi5Invalid('valid UTC timestamp required');
-  const normalized = new Date(v).toISOString(); if (normalized.slice(0,19) !== v.slice(0,19)) cmi5Invalid('invalid calendar date'); return normalized;
+  if (typeof v !== 'string' || !/(?:Z|\+00(?::?00)?)$/.test(v)) cmi5Invalid('valid UTC timestamp required');
+  const normalized = xapiQueryTime(v)!; if (Date.parse(normalized)>Date.now()+300000 || Date.parse(normalized)<0) cmi5Invalid('valid UTC timestamp required'); return normalized;
 }
-function duration(v: any) {if (typeof v !== 'string' || !/^P(?=\d|T\d)(?:\d{1,6}D)?(?:T(?=\d)(?:\d{1,6}H)?(?:\d{1,6}M)?(?:\d{1,6}(?:\.\d{1,3})?S)?)?$/.test(v)) cmi5Invalid('bounded day/time duration required');}
+// xAPI statement comparison ignores the version property.
+const fingerprint = ({version, ...statement}: any) => hash(stable(statement));
 
 export class CMI5Service {
   readonly store: SCORMEngineStore;
@@ -57,14 +59,14 @@ export class CMI5Service {
     return this.transaction(() => {
       this.store.live(p,author);
       if (a.confirmed !== true || typeof a.key !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(a.key) || !Number.isSafeInteger(a.revision) || a.revision < 0) cmi5Invalid('confirmed action, revision and operation key required');
-      const doc = author ? 'library:'+p.tenant : `learning:${p.tenant}:${p.id}`, fingerprint=hash(stable({action,...payload}));
+      const doc = author ? 'library:'+p.tenant : `learning:${p.tenant}:${p.id}`, operation=hash(stable({action,...payload}));
       const old=this.db.prepare('SELECT * FROM idempotency WHERE principal=? AND document_id=? AND key=?').get(p.id,doc,a.key) as any;
-      if (old) {if (old.payload!==fingerprint) reject('IDEMPOTENCY_CONFLICT','cmi5 operation changed'); return {...JSON.parse(old.result),recovered:true};}
+      if (old) {if (old.payload!==operation) reject('IDEMPOTENCY_CONFLICT','cmi5 operation changed'); return {...JSON.parse(old.result),recovered:true};}
       if ((this.db.prepare('SELECT revision FROM workspaces WHERE id=?').get(doc) as any)?.revision!==a.revision) reject('STALE_CONTEXT','cmi5 context changed');
       const result=fn(), {url,...receipt}=result;
       this.audit(p,action,payload,doc);
       // Launch URLs are capabilities. Receipts retain IDs for reconciliation, never tokens.
-      this.db.prepare('INSERT INTO idempotency VALUES(?,?,?,?,?)').run(p.id,doc,a.key,fingerprint,JSON.stringify(receipt));
+      this.db.prepare('INSERT INTO idempotency VALUES(?,?,?,?,?)').run(p.id,doc,a.key,operation,JSON.stringify(receipt));
       return result;
     });
   }
@@ -201,14 +203,14 @@ export class CMI5Service {
     if(!file)reject('NOT_FOUND','cmi5 resource unavailable'); return {bytes:Buffer.from(file.bytes),mime:scormResourceMime(path)};
   }
   private lms(s:any,verb:string,result?:object,node?:CMI5Node,extra:object={}) {
-    const context={...s.data.contextTemplate,registration:s.registration_id,extensions:{...s.data.contextTemplate.extensions,...extra},contextActivities:{grouping:[{id:node?.id??s.au.id}],category:[{id:cmi5Category}]}};
+    const context={...s.data.contextTemplate,registration:s.registration_id,extensions:{...s.data.contextTemplate.extensions,...extra},contextActivities:{grouping:[{id:node?.id??s.au.id}],category:[{id:cmi5Category},...(result&&('success' in result||'completion' in result)?[{id:cmi5MoveCategory}]:[])]}};
     const statement={id:randomUUID(),actor:JSON.parse(s.actor),verb:{id:['launched'].includes(verb)?exp+verb:adl+verb},object:{objectType:'Activity',id:node?.activityId??s.au.activityId,...(node?{definition:{type:'https://w3id.org/xapi/cmi5/activitytype/'+(node.auIds.length&&node.id===(JSON.parse(s.manifest) as CMI5Manifest).course.id?'course':'block')}}:{})},context,timestamp:new Date().toISOString(),...(result?{result}:{})};
     this.insert(s,statement,verb,true,'lms');
   }
   private insert(s:any,statement:any,verb:string,defined:boolean,source:'lms'|'au') {
     if(Number((this.db.prepare('SELECT COUNT(*) AS n FROM cmi5_statements WHERE registration_id=?').get(s.registration_id) as any).n)>=10000)cmi5Invalid('registration statement quota reached');
     const now=new Date().toISOString();
-    this.db.prepare('INSERT INTO cmi5_statements(id,session_id,registration_id,au_id,verb,defined,source,timestamp,stored,payload_hash,statement) VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(statement.id,s.id,s.registration_id,s.au_id,verb,defined?1:0,source,timestamp(statement.timestamp),now,hash(stable(statement)),JSON.stringify(statement));
+    this.db.prepare('INSERT INTO cmi5_statements(id,session_id,registration_id,au_id,verb,defined,source,timestamp,stored,payload_hash,statement) VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(statement.id,s.id,s.registration_id,s.au_id,verb,defined?1:0,source,timestamp(statement.timestamp),now,fingerprint(statement),JSON.stringify(statement));
   }
   private abandon(s:any) {
     if(!['launched','initialized'].includes(s.status))return;
@@ -216,36 +218,27 @@ export class CMI5Service {
     this.lms(s,'abandoned',{duration:'PT'+Math.max(0,(Date.parse(last.t??s.created_at)-Date.parse(s.created_at))/1000)+'S'});
     this.db.prepare("UPDATE cmi5_sessions SET status='abandoned' WHERE id=?").run(s.id);
   }
-  private validate(s:any,input:any) {
-    object(input,['id','actor','verb','object','context','result','timestamp','attachments'],['id','actor','verb','object','context','timestamp']);
+  private validate(s:any,input:any,references:Set<string>) {
+    object(input,['id','actor','verb','object','context','result','timestamp','attachments','version','stored','authority'],['id','actor','verb','object','context','timestamp']);
+    // stored and authority belong to the LRS: validate, then overwrite them.
+    const {stored,authority,...own}=input;if(stored!==undefined)xapiQueryTime(stored);if(authority!==undefined)xapiAgent(authority);
+    if(own.version!==undefined&&(typeof own.version!=='string'||!/^1\.0\.\d+$/.test(own.version)))cmi5Invalid('statement version must be 1.0.x');
     validateAttachments(input.attachments);
     if(typeof input.id!=='string'||!uuid.test(input.id)||Buffer.byteLength(JSON.stringify(input))>16*1024)cmi5Invalid('UUID and ≤16 KiB statement required');
     if(stable(input.actor)!==stable(JSON.parse(s.actor)))reject('FORBIDDEN','Exact launch actor required');
     object(input.verb,['id','display'],['id']); if(!cmi5IRI(input.verb.id))cmi5Invalid('verb IRI required');if(input.verb.display!==undefined)xapiLanguageMap(input.verb.display);
-    xapiActivity(input.object);
-    object(input.context,['registration','contextActivities','extensions','language','revision','platform'],['registration','contextActivities','extensions']);
-    if(input.context.language!==undefined&&!xapiLanguage(input.context.language))cmi5Invalid('BCP 47 context language required');
-    for(const key of ['revision','platform'])if(input.context[key]!==undefined&&(typeof input.context[key]!=='string'||input.context[key].length>500))cmi5Invalid('bounded context metadata required');
+    const scoped=(id:string)=>{if(!references.has(id)&&!this.db.prepare('SELECT 1 FROM cmi5_statements WHERE id=? AND registration_id=?').get(id,s.registration_id))reject('FORBIDDEN','Scoped StatementRef unavailable');};
+    xapiStatementObject(input.object,scoped);xapiContext(input.context,scoped);
     const c=input.context; if(c.registration!==s.registration_id||c.extensions?.[cmi5Extension+'sessionid']!==s.id)reject('FORBIDDEN','Exact registration/session required');
-    object(c.contextActivities,['parent','grouping','category','other']);
-    for(const values of Object.values(c.contextActivities) as any[]){if(!Array.isArray(values)||values.length>32)cmi5Invalid('bounded context activity lists required');values.forEach(xapiActivity);}
+    if(!c.contextActivities||!c.extensions)cmi5Invalid('context template activities/extensions required');
     if(!c.contextActivities.grouping?.some((v:any)=>v.id===s.au.id))reject('FORBIDDEN','Publisher grouping required');
-    xapiExtensions(c.extensions);
     const categories=c.contextActivities.category??[], defined=categories.some((v:any)=>v.id===cmi5Category), verb=input.verb.id.startsWith(exp)?input.verb.id.slice(exp.length):input.verb.id;
     if(input.verb.id===exp+'voided')reject('FORBIDDEN','AU credentials cannot void statements');
-    const result=input.result??{}; object(result,['score','success','completion','duration','response','extensions']);
-    for(const k of ['success','completion'])if(result[k]!==undefined&&typeof result[k]!=='boolean')cmi5Invalid('Boolean result required');
-    if(result.duration!==undefined)duration(result.duration);
-    if(result.response!==undefined&&(typeof result.response!=='string'||result.response.length>4096))cmi5Invalid('bounded response required');
-    if(result.extensions!==undefined)xapiExtensions(result.extensions);
-    const progress=result.extensions?.['https://w3id.org/xapi/cmi5/result/extensions/progress']; if(progress!==undefined&&(!Number.isInteger(progress)||progress<0||progress>100))cmi5Invalid('progress must be 0–100');
-    if(result.score!==undefined) {
-      object(result.score,['scaled','raw','min','max']); const score=result.score;
-      if(!Object.keys(score).length||Object.values(score).some(v=>typeof v!=='number'||!Number.isFinite(v))||score.scaled!==undefined&&(score.scaled<(defined?0:-1)||score.scaled>1)||['raw','min','max'].some(k=>score[k]!==undefined&&defined&&!Number.isInteger(score[k]))||score.raw!==undefined&&(defined&&(score.min===undefined||score.max===undefined)||score.min!==undefined&&score.raw<score.min||score.max!==undefined&&score.raw>score.max)||score.min!==undefined&&score.max!==undefined&&score.min>=score.max)cmi5Invalid('invalid score bounds');
-    }
+    const result=xapiResult(input.result===undefined?{}:input.result,defined);
+    if((c.revision!==undefined||c.platform!==undefined)&&(input.object.objectType??'Activity')!=='Activity')cmi5Invalid('revision/platform require an Activity object');
     if(defined) {
       if(!['initialized','completed','passed','failed','terminated'].includes(verb)||input.verb.id!==exp+verb)cmi5Invalid('AU cannot issue LMS-only or unknown defined verbs');
-      if(input.object.id!==s.au.activityId)reject('FORBIDDEN','Exact AU activity required');
+      if((input.object.objectType??'Activity')!=='Activity'||input.object.id!==s.au.activityId)reject('FORBIDDEN','Exact AU activity required');
       if(s.data.launchMode!=='Normal'&&!['initialized','terminated'].includes(verb))cmi5Invalid('Browse/Review cannot report satisfaction');
       if(result.success!==(['passed','failed'].includes(verb)?verb==='passed':undefined)||result.completion!==(verb==='completed'?true:undefined)||result.score!==undefined&&!['passed','failed'].includes(verb))cmi5Invalid('defined verb/result mismatch');
       if(['completed','passed','failed','terminated'].includes(verb))duration(result.duration);
@@ -256,17 +249,19 @@ export class CMI5Service {
       }
     } else if(categories.some((v:any)=>v.id===cmi5MoveCategory))cmi5Invalid('allowed statements cannot assert moveOn');
     const time=timestamp(input.timestamp); if(Date.parse(time)<Date.parse(s.created_at))cmi5Invalid('statement precedes launch');
-    return {statement:{...input,id:input.id.toLowerCase()},verb,defined,time};
+    return {statement:{...own,id:input.id.toLowerCase()},verb,defined,time};
   }
   write(header:string|undefined,body:any,parts?:AttachmentParts) {
     return this.transaction(()=>{
       const s=this.authenticate(header,true), batch=Array.isArray(body)?body:[body];
       if(!batch.length||batch.length>20||Buffer.byteLength(JSON.stringify(batch))>64*1024)cmi5Invalid('1–20 bounded statements required');
-      const values=batch.map(v=>this.validate(s,v)), changed:string[]=[];
+      const ids=batch.flatMap(v=>typeof v?.id==='string'?[v.id.toLowerCase()]:[]),references=new Set<string>(ids);
+      if(references.size!==ids.length)cmi5Invalid('duplicate statement ID in batch');
+      const values=batch.map(v=>this.validate(s,v,references)), changed:string[]=[];
       const added=saveCMI5Attachments(this.db,s,values.flatMap(v=>v.statement.attachments??[]),parts);
       for(const v of values) {
         const old=this.db.prepare('SELECT * FROM cmi5_statements WHERE id=?').get(v.statement.id) as any;
-        if(old) {if(old.session_id!==s.id)reject('FORBIDDEN','Statement ID unavailable');if(old.payload_hash!==hash(stable(v.statement)))reject('IDEMPOTENCY_CONFLICT','Statement payload changed');continue;}
+        if(old) {if(old.session_id!==s.id)reject('FORBIDDEN','Statement ID unavailable');if(old.payload_hash!==fingerprint(v.statement))reject('IDEMPOTENCY_CONFLICT','Statement payload changed');continue;}
         if(Number((this.db.prepare('SELECT COUNT(*) AS n FROM cmi5_statements WHERE registration_id=?').get(s.registration_id) as any).n)>=10000)cmi5Invalid('registration statement quota reached');
         this.insert(s,v.statement,v.verb,v.defined,'au'); changed.push(v.statement.id);
       }
@@ -338,8 +333,18 @@ export class CMI5Service {
     }
     const where=['registration_id=?','sequence<=?','sequence>?'],args:any[]=[s.registration_id,ceiling,after];
     if(since){where.push('stored>?');args.push(since);}if(until){where.push('stored<=?');args.push(until);}
-    if(q.verb!==undefined){where.push("json_extract(statement,'$.verb.id')=?");args.push(q.verb);}
-    if(q.activity!==undefined){where.push("(json_extract(statement,'$.object.id')=?"+(related?" OR EXISTS(SELECT 1 FROM json_each(statement,'$.context.contextActivities') AS groups,json_each(groups.value) AS activity WHERE json_extract(activity.value,'$.id')=?)":"")+")");args.push(q.activity);if(related)args.push(q.activity);}
+    // Walk StatementRefs here: SQLite cannot index a materialized relation inside
+    // a recursive step, which made long reference chains quadratic.
+    let sources:Map<string,string[]>|undefined;
+    const matching=(condition:string,values:any[])=>{
+      if(!sources){sources=new Map();for(const ref of this.db.prepare("SELECT id,lower(json_extract(statement,'$.object.id')) AS target FROM cmi5_statements WHERE registration_id=? AND json_extract(statement,'$.object.objectType')='StatementRef'").all(s.registration_id) as any[]){const group=sources.get(ref.target)??[];group.push(ref.id);sources.set(ref.target,group);}}
+      // A Set visits members added while iterating and ignores repeats, so cycles end.
+      const found=new Set((this.db.prepare(`SELECT id FROM cmi5_statements WHERE registration_id=? AND (${condition})`).all(s.registration_id,...values) as any[]).map(row=>row.id as string));
+      for(const id of found)for(const source of sources.get(id)??[])found.add(source);
+      where.push('id IN(SELECT value FROM json_each(?))');args.push(JSON.stringify([...found]));
+    };
+    if(q.verb!==undefined)matching("json_extract(statement,'$.verb.id')=?",[q.verb]);
+    if(q.activity!==undefined){const conditions=["json_extract(statement,'$.object.id')=?"],values=[q.activity];if(related){conditions.push("json_extract(statement,'$.object.objectType')='SubStatement' AND json_extract(statement,'$.object.object.id')=?","EXISTS(SELECT 1 FROM json_each(statement,'$.context.contextActivities') AS groups,json_each(groups.value) AS activity WHERE json_extract(activity.value,'$.id')=?)","EXISTS(SELECT 1 FROM json_each(statement,'$.object.context.contextActivities') AS groups,json_each(groups.value) AS activity WHERE json_extract(activity.value,'$.id')=?)");values.push(q.activity,q.activity,q.activity);}matching(conditions.join(' OR '),values);}
     const direction=ascending?'ASC':'DESC',comparison=ascending?'>':'<';
     if(lastTime!==undefined){where.push(`(stored${comparison}? OR stored=? AND sequence${comparison}?)`);args.push(lastTime,lastTime,lastSequence);}
     const rows=this.db.prepare(`SELECT * FROM cmi5_statements WHERE ${where.join(' AND ')} ORDER BY stored ${direction},sequence ${direction} LIMIT ?`).all(...args,limit+1) as any[];
@@ -359,7 +364,7 @@ export class CMI5Service {
     for(const [hash,group] of metadata){const row=this.db.prepare('SELECT bytes FROM cmi5_attachments WHERE registration_id=? AND sha2=?').get(s.registration_id,hash) as any;if(row)parts.set(hash,{bytes:Buffer.from(row.bytes),...(group.every(a=>a.contentType===group[0].contentType)?{contentType:group[0].contentType}:{})});}
     return encodeCMI5Multipart(result,parts);
   }
-  private stored(row:any) {return {...JSON.parse(row.statement),stored:row.stored,version:'1.0.3',authority:{objectType:'Agent',account:{homePage:this.pearOrigin,name:row.source==='lms'?'pear-cmi5-lms':row.session_id}}};}
+  private stored(row:any) {return {version:'1.0.0',...JSON.parse(row.statement),stored:row.stored,authority:{objectType:'Agent',account:{homePage:this.pearOrigin,name:row.source==='lms'?'pear-cmi5-lms':row.session_id}}};}
   private agentQuery(s:any,value:any) {
     let agent:any;try{agent=parseUniqueJSON(value);}catch{cmi5Invalid('valid Agent query required');}
     object(agent,['objectType','name','account'],['account']);
@@ -420,7 +425,7 @@ export class CMI5Service {
       // A dedicated expired LMS session satisfies Quartz 9.3.7 without minting
       // a fetch/Basic capability or pretending that the learner launched an AU.
       this.db.prepare("INSERT INTO cmi5_sessions(id,registration_id,au_id,auth_version,browser_session,fetch_hash,launch_data,status,created_at,expires,terminated_at) VALUES(?,?,?,?,?,?,?,'terminated',?,0,?)").run(id,r.id,a.auId,learner.auth_version,'','waived:'+id,JSON.stringify(data),now,Date.now());
-      const s=this.session(id,false);this.lms(s,'waived',{extensions:{'https://w3id.org/xapi/cmi5/result/extensions/reason':a.reason}});this.satisfaction(s);this.bindings?.project(learner,s,this.outcomes(r.id,JSON.parse(s.manifest)));
+      const s=this.session(id,false);this.lms(s,'waived',{success:true,completion:true,extensions:{'https://w3id.org/xapi/cmi5/result/extensions/reason':a.reason}});this.satisfaction(s);this.bindings?.project(learner,s,this.outcomes(r.id,JSON.parse(s.manifest)));
       this.db.prepare('UPDATE workspaces SET revision=revision+1 WHERE id=?').run(`learning:${r.tenant}:${r.learner}`);
       return {...this.report(p,r.id,true),sessionId:id};
     });
