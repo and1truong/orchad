@@ -13,28 +13,34 @@ export function attachmentHash(bytes:Buffer,hash:string){return createHash(hash.
 export function validateAttachments(value:any) {
   if(value===undefined)return [];
   if(!Array.isArray(value)||value.length>attachmentLimits.parts)cmi5Invalid('at most four attachment objects required');
-  for(const a of value){xapiObject(a,['usageType','display','description','contentType','length','sha2','fileUrl'],['usageType','display','contentType','length','sha2']);if(!cmi5IRI(a.usageType)||typeof a.contentType!=='string'||!media.test(a.contentType)||!Number.isSafeInteger(a.length)||a.length<0||a.length>attachmentLimits.bytes||typeof a.sha2!=='string'||!sha2.test(a.sha2))cmi5Invalid('bounded attachment metadata, media type and SHA-2 required');xapiLanguageMap(a.display);if(!Object.keys(a.display).length)cmi5Invalid('attachment display required');if(a.description!==undefined)xapiLanguageMap(a.description);if(a.fileUrl!==undefined)cmi5URL(a.fileUrl);}
+  for(const a of value){xapiObject(a,['usageType','display','description','contentType','length','sha2','fileUrl'],['usageType','display','contentType','length','sha2']);if(!cmi5IRI(a.usageType)||typeof a.contentType!=='string'||!media.test(a.contentType)||!Number.isSafeInteger(a.length)||a.length<0||a.length>attachmentLimits.bytes||typeof a.sha2!=='string'||!sha2.test(a.sha2))cmi5Invalid('bounded attachment metadata, media type and SHA-2 required');xapiLanguageMap(a.display);if(!Object.keys(a.display).length)cmi5Invalid('attachment display required');if(a.description!==undefined)xapiLanguageMap(a.description);if(a.fileUrl!==undefined){if(typeof a.fileUrl!=='string')cmi5Invalid('attachment fileUrl must be a string');cmi5URL(a.fileUrl);}}
   return value as any[];
 }
 export function parseCMI5Multipart(bytes:Buffer,contentType:string):{body:any;parts:AttachmentParts} {
   if(!Buffer.isBuffer(bytes)||bytes.length>attachmentLimits.transmission)cmi5Invalid('bounded multipart body required');
-  const match=/^multipart\/mixed\s*;\s*boundary=(?:"([a-z0-9'()+_,.\/:=? -]{1,70})"|([a-z0-9'()+_,.\/:=?-]{1,70}))\s*$/i.exec(contentType),boundary=match?.[1]??match?.[2];
-  if(!boundary||boundary.endsWith(' '))cmi5Invalid('bounded MIME boundary required');
-  const marker=Buffer.from('--'+boundary),separator=Buffer.from('\r\n--'+boundary),parts:AttachmentParts=new Map();let position=0,body:any,index=0;
+  // ';' is not a boundary character, so splitting parameters on it is safe.
+  const [type,...params]=contentType.split(';'),found=params.map(p=>/^\s*boundary=(?:"([^"]*)"|([^\s"]*))\s*$/i.exec(p)).filter(v=>v!==null),boundary=found[0]?.[1]??found[0]?.[2];
+  if(type!.trim().toLowerCase()!=='multipart/mixed'||found.length!==1||!boundary||!/^[a-z0-9'()+_,.\/:=? -]{1,70}$/i.test(boundary)||boundary.endsWith(' '))cmi5Invalid('bounded MIME boundary required');
+  const marker=Buffer.from('--'+boundary),separator=Buffer.from('\r\n--'+boundary),parts:AttachmentParts=new Map();let body:any,index=0;
   // Bounded, strict CRLF MIME framing. Scan Buffer delimiters, not text, so
   // arbitrary binary data and near-boundary prefixes survive byte-for-byte.
-  if(!bytes.subarray(0,marker.length).equals(marker))cmi5Invalid('multipart opening boundary required');position=marker.length;
+  // RFC 2046: ignore preamble, epilogue and padding after a delimiter.
+  const pad=(at:number)=>{while(bytes[at]===0x20||bytes[at]===0x09)at++;return at;},crlf=(at:number)=>bytes.toString('latin1',at,at+2)==='\r\n';
+  const closes=(at:number)=>{if(bytes.toString('latin1',at,at+2)!=='--')return false;const end=pad(at+2);return end===bytes.length||crlf(end);};
+  // Without a preamble the first delimiter has no leading CRLF, hence -2.
+  const first=bytes.subarray(0,marker.length).equals(marker)?-2:bytes.indexOf(separator);
+  if(first===-1)cmi5Invalid('multipart opening boundary required');let position=first+separator.length;
   while(true) {
-    if(!bytes.subarray(position,position+2).equals(Buffer.from('\r\n')))cmi5Invalid('multipart CRLF required');position+=2;
+    position=pad(position);if(!crlf(position))cmi5Invalid('multipart CRLF required');position+=2;
     const end=bytes.indexOf('\r\n\r\n',position);if(end<0||end-position>4096)cmi5Invalid('bounded MIME headers required');
     const headers:Record<string,string>={};for(const line of bytes.subarray(position,end).toString('latin1').split('\r\n')){const h=/^([a-z0-9-]+):[ \t]*([\x20-\x7e\t]*)$/i.exec(line);if(!h||Object.hasOwn(headers,h[1]!.toLowerCase()))cmi5Invalid('unique ASCII MIME headers required');headers[h[1]!.toLowerCase()]=h[2]!.trim();}
     position=end+4;let next=position;
-    while(true){next=bytes.indexOf(separator,next);if(next<0)cmi5Invalid('multipart closing boundary required');const at=next+separator.length,suffix=bytes.subarray(at,at+2).toString('ascii');if(suffix==='\r\n'||suffix==='--'&&(at+2===bytes.length||bytes.subarray(at+2,at+4).toString('ascii')==='\r\n'))break;next++;}
+    while(true){next=bytes.indexOf(separator,next);if(next<0)cmi5Invalid('multipart closing boundary required');const at=next+separator.length;if(crlf(pad(at))||closes(at))break;next++;}
     const payload=bytes.subarray(position,next),type=headers['content-type'];
-    if(index===0){if(!type||!/^application\/json(?:\s*;\s*charset=(?:utf-8|"utf-8"))?$/i.test(type)||payload.length>attachmentLimits.json||headers['content-transfer-encoding']!==undefined&&headers['content-transfer-encoding']!=='binary')cmi5Invalid('first multipart part must be bounded UTF-8 JSON');try{body=parseUniqueJSON(new TextDecoder('utf-8',{fatal:true}).decode(payload));}catch{cmi5Invalid('valid unique UTF-8 statement JSON required');}}
+    if(index===0){if(!type||!/^application\/json(?:\s*;\s*charset=(?:utf-8|"utf-8"))?$/i.test(type)||payload.length>attachmentLimits.json||headers['content-transfer-encoding']!==undefined&&headers['content-transfer-encoding'].toLowerCase()!=='binary')cmi5Invalid('first multipart part must be bounded UTF-8 JSON');try{body=parseUniqueJSON(new TextDecoder('utf-8',{fatal:true}).decode(payload));}catch{cmi5Invalid('valid unique UTF-8 statement JSON required');}}
     else {const hash=headers['x-experience-api-hash'];if(!hash||!sha2.test(hash)||headers['content-transfer-encoding']!==undefined&&headers['content-transfer-encoding'].toLowerCase()!=='binary'||type!==undefined&&!media.test(type)||payload.length>attachmentLimits.bytes||parts.size>=attachmentLimits.parts||parts.has(hash.toLowerCase())||attachmentHash(payload,hash)!==hash.toLowerCase())cmi5Invalid('bounded unique binary MIME part with matching SHA-2 required');parts.set(hash.toLowerCase(),{bytes:payload,contentType:type});}
     index++;position=next+separator.length;
-    if(bytes.subarray(position,position+2).toString('ascii')==='--'){position+=2;if(position!==bytes.length&&!bytes.subarray(position).equals(Buffer.from('\r\n')))cmi5Invalid('multipart epilogue unsupported');break;}
+    if(closes(position))break;
   }
   return {body,parts};
 }

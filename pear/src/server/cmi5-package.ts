@@ -12,6 +12,8 @@ export interface CMI5Manifest {profile: 'pear-cmi5-quartz-local/1' | 'pear-cmi5-
 export function cmi5Invalid(message: string): never {return reject('INVALID_ARGUMENT', 'Invalid cmi5 profile: ' + message);}
 export function cmi5IRI(v: unknown): v is string {return typeof v === 'string' && v.length <= 2048 && /^[a-z][a-z0-9+.-]*:[^\s<>"{}|\\^`]+$/i.test(v) && !/[\u0000-\u001f\u007f]/.test(v);}
 const children = (el: Element) => Array.from(el.childNodes).filter(n => n.nodeType === 1) as Element[];
+// cmi5 13.1: the LMS removes surrounding whitespace from every course structure value.
+const attribute = (el: Element, name: string) => el.getAttribute(name)?.trim() ?? null;
 function one(el: Element, name: string, optional = false) {
   const found = children(el).filter(n => n.localName === name && n.namespaceURI === cmi5Namespace);
   if (found.length !== (optional && !found.length ? 0 : 1)) cmi5Invalid('exactly one ' + name + ' required');
@@ -40,9 +42,10 @@ function languageMap(el: Element) {
   shape(el, ['langstring'], [], ['langstring']);
   const result: Record<string,string> = Object.create(null);
   for (const n of children(el).filter(n => n.namespaceURI === cmi5Namespace)) {
-    const lang = n.getAttribute('lang');
-    if (!lang || !/^[a-z]{1,8}(?:-[a-z0-9]{1,8})*$/i.test(lang) || Object.hasOwn(result, lang.toLowerCase()) || Array.from(n.attributes).some(a => a.name !== 'lang' && (!a.namespaceURI || a.namespaceURI === cmi5Namespace))) cmi5Invalid('unique language tags required');
-    result[lang.toLowerCase()] = text(n);
+    // lang is optional in the XSD; xml:lang is the usual other way to declare it.
+    const declared = attribute(n,'lang') ?? (n.getAttributeNS('http://www.w3.org/XML/1998/namespace','lang')?.trim() || null), lang = declared ?? 'und';
+    if (!lang || !/^[a-z]{1,8}(?:-[a-z0-9]{1,8})*$/i.test(lang) || declared !== null && Object.hasOwn(result, lang.toLowerCase()) || Array.from(n.attributes).some(a => a.name !== 'lang' && (!a.namespaceURI || a.namespaceURI === cmi5Namespace))) cmi5Invalid('unique language tags required');
+    const value = text(n); result[lang.toLowerCase()] ??= value; // the first untagged string wins
   }
   if (!Object.keys(result).length || Object.keys(result).length > 16) cmi5Invalid('1–16 localized strings required');
   return result;
@@ -73,7 +76,7 @@ export async function inspectCMI5Package(bytes: Buffer, format: 'zip' | 'xml' = 
   let count = 0;
   const stack = [{el: root!, depth: 0}];
   while (stack.length) {const {el,depth} = stack.pop()!; if (++count > 16000 || depth > 32) cmi5Invalid('XML node/depth quota'); for (const n of children(el)) stack.push({el:n,depth:depth+1});}
-  function id(el: Element) {const value = el.getAttribute('id'); if (!cmi5IRI(value) || ids.has(value)) cmi5Invalid('unique absolute publisher IRI required'); ids.add(value); return value;}
+  function id(el: Element) {const value = attribute(el,'id'); if (!cmi5IRI(value) || ids.has(value)) cmi5Invalid('unique absolute publisher IRI required'); ids.add(value); return value;}
   function node(el: Element): CMI5Node {
     const names = languageMap(one(el,'title')!), descriptions = languageMap(one(el,'description')!);
     const title = Object.values(names)[0]!.trim(); if (!title || title.length > 500) cmi5Invalid('bounded title required');
@@ -83,7 +86,7 @@ export async function inspectCMI5Package(bytes: Buffer, format: 'zip' | 'xml' = 
     if (!el) return; shape(el,['objective'],[],['objective']); if (!children(el).length) cmi5Invalid('empty objectives');
     for (const n of children(el).filter(n => n.namespaceURI === cmi5Namespace)) {
       shape(n,references ? [] : ['title','description'],[references ? 'idref' : 'id'],[],!references);
-      if (references) {const v = n.getAttribute('idref'); if (!cmi5IRI(v)) cmi5Invalid('objective IRI reference required'); refs.push(v);}
+      if (references) {const v = attribute(n,'idref'); if (!cmi5IRI(v)) cmi5Invalid('objective IRI reference required'); refs.push(v);}
       else {const v = id(n); objectiveIds.add(v); languageMap(one(n,'title')!); languageMap(one(n,'description')!);}
     }
   }
@@ -108,9 +111,9 @@ export async function inspectCMI5Package(bytes: Buffer, format: 'zip' | 'xml' = 
       if (!files.has(resolved.path) || !/\.html?$/i.test(resolved.path) || ['endpoint','fetch','actor','registration','activityId'].some(k => launch.searchParams.has(k))) cmi5Invalid('local HTML AU required without reserved query names');
       entry = resolved.path.split('/').map(encodeURIComponent).join('/')+resolved.suffix;
     }
-    const moveOn = el.getAttribute('moveOn') ?? 'NotApplicable', launchMethod = el.getAttribute('launchMethod') ?? 'AnyWindow', mastery = el.getAttribute('masteryScore'), activityType = el.getAttribute('activityType');
+    const moveOn = attribute(el,'moveOn') ?? 'NotApplicable', launchMethod = attribute(el,'launchMethod') ?? 'AnyWindow', mastery = attribute(el,'masteryScore'), activityType = attribute(el,'activityType');
     if (!cmi5Moves.includes(moveOn as CMI5Move) || !['AnyWindow','OwnWindow'].includes(launchMethod)) cmi5Invalid('unsupported moveOn/launchMethod');
-    if (mastery !== null && (!/^(?:0(?:\.\d{1,4})?|1(?:\.0{1,4})?)$/.test(mastery))) cmi5Invalid('masteryScore must be 0–1 with four decimal places');
+    if (mastery !== null && (!/^(?:0|0?\.\d{1,4}|1(?:\.0{1,4})?)$/.test(mastery))) cmi5Invalid('masteryScore must be 0–1 with four decimal places');
     if (activityType !== null && !cmi5IRI(activityType)) cmi5Invalid('activityType IRI required');
     const optional = (name: string) => {const n = one(el,name,true); return n ? text(n) : undefined;};
     aus.push({...value,href:entry,remote,moveOn:moveOn as CMI5Move,launchMethod:launchMethod as CMI5AU['launchMethod'],...(mastery !== null ? {masteryScore:Number(mastery)} : {}),...(activityType ? {activityType} : {}),launchParameters:optional('launchParameters'),entitlementKey:optional('entitlementKey')});

@@ -45,16 +45,19 @@ export function xapiResult(result:any,defined=false) {
   if(result.score!==undefined){xapiObject(result.score,['scaled','raw','min','max']);const score=result.score;if(!Object.keys(score).length||Object.values(score).some(v=>typeof v!=='number'||!Number.isFinite(v))||score.scaled!==undefined&&(score.scaled<(defined?0:-1)||score.scaled>1)||['raw','min','max'].some(k=>score[k]!==undefined&&defined&&!Number.isInteger(score[k]))||score.raw!==undefined&&(defined&&(score.min===undefined||score.max===undefined)||score.min!==undefined&&score.raw<score.min||score.max!==undefined&&score.raw>score.max)||score.min!==undefined&&score.max!==undefined&&score.min>=score.max)cmi5Invalid('invalid score bounds');}
   return result;
 }
-// xAPI document/query timestamps may carry an offset. cmi5 statements retain
-// their separate mandatory UTC/source-time/lifecycle validation.
+// ISO 8601 with any fraction precision (stored order keeps milliseconds) and any
+// offset spelling except the forbidden negative zero. cmi5 statements add their
+// separate mandatory UTC/source-time/lifecycle validation.
 export function xapiQueryTime(v:unknown):string|undefined {
   if(v===undefined)return undefined;
-  if(typeof v!=='string'||v.length>40)cmi5Invalid('valid xAPI query timestamp required');
-  const match=/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/.exec(v);
-  if(!match||!Number.isFinite(Date.parse(v)))cmi5Invalid('valid xAPI query timestamp required');
+  if(typeof v!=='string'||v.length>40)cmi5Invalid('valid ISO 8601 timestamp required');
+  const match=/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(\.\d+)?(Z|[+-]\d{2}(?::?\d{2})?)$/.exec(v);
+  if(!match||/^-00(:?00)?$/.test(match[3]!))cmi5Invalid('valid ISO 8601 timestamp required');
+  const offset=match[3]==='Z'?'Z':match[3]!.slice(0,3)+':'+(match[3]!.slice(3).replace(':','')||'00'),time=Date.parse(match[1]+(match[2]??'')+offset);
+  if(!Number.isFinite(time))cmi5Invalid('valid ISO 8601 timestamp required');
   const local=new Date(match[1]+'Z');if(local.toISOString().slice(0,19)!==match[1])cmi5Invalid('invalid calendar date');
-  if(match[3]!=='Z'&&(Number(match[3]!.slice(1,3))>23||Number(match[3]!.slice(4))>59))cmi5Invalid('invalid UTC offset');
-  return new Date(v).toISOString();
+  if(offset!=='Z'&&(Number(offset.slice(1,3))>23||Number(offset.slice(4))>59))cmi5Invalid('invalid UTC offset');
+  return new Date(time).toISOString();
 }
 export function statementFormat(value:any,format:string,language?:string):any {
   const copy=structuredClone(value);

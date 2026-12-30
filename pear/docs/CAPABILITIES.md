@@ -256,6 +256,11 @@ ADR-073 adds live pinned/current audience checks before returning existing enrol
 
 ## G05/G10/G14/G18 SCORM engine expansion (#133)
 
+#144 / ADR-195 corrects waived results, 1.0.x version acceptance, client
+statement properties, UTC timestamp forms, MIME framing and XSD-valid course
+structures against the published texts. External conformance suites, Alternate
+Request Syntax and production remain open.
+
 #144 / ADR-194 adds validated allowed Agent/Group/SubStatement/StatementRef
 objects, atomic scoped references, recursive per-filter Statement queries and
 ISO duration metadata. Exact/ids/canonical work inside nested objects; defined
